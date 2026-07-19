@@ -322,7 +322,7 @@ TEST(dualq_kinematics, FrankaKinSolverTest)
     // --------------------------------- 4 - computeSwivelAngle and compute7DOFIK tests  -------------------------------------- //
 
     //l_jointValuesReady_rad = {-2.3404, -1.02822, 2.17959, 0.00957927, 0.145148, 1.80714, 2.69931};
-    l_jointValuesReady_rad = {0.2871199185151605, -0.27869288159664718, 0.045527593349898421, -0.090069551697187222,2.468001717841299, 2.6122548606875351, -2.7737654754635876};
+    l_jointValuesReady_rad = {0.2871199185151605, -0.27869288159664718, 0.045527593349898421, -0.090069551697187222,-1.56, 2.6122548606875351, -2.7737654754635876};
     l_frankaKin.setEmergencyQ1(l_jointValuesReady_rad.at(0));
     l_frankaKin.setEmergencyQ5(l_jointValuesReady_rad.at(4));
     l_robotState->setJointGroupPositions(l_jointModelGroup, l_jointValuesReady_rad);
@@ -405,11 +405,14 @@ TEST(dualq_kinematics, FrankaKinSolverTest)
         l_eeWanted = l_eeCurrentState;
         //RCLCPP_INFO_STREAM(LOGGER, "FrankaKinSolver IK results " );
         checkIKResults(l_allIKSolutions, l_eeWanted, l_jointModelGroup, l_robotState, l_frankaKin, l_eeCurrentState);
-        // for(auto &&l_solution : l_allIKSolutions)
-        // {
-        //     printJointVector(l_solution);
-        // }
-        //RCLCPP_INFO_STREAM(LOGGER, " ----------- " );
+        if(l_allIKSolutions.size() == 8)
+        {
+            for(auto &&l_solution : l_allIKSolutions)
+            {
+                printJointVector(l_solution);
+            }
+            RCLCPP_INFO_STREAM(LOGGER, " ----------- " );
+        }
 
         //RCLCPP_INFO_STREAM(LOGGER, "GeoFIK IK results " );
         

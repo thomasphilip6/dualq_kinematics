@@ -112,12 +112,38 @@ namespace dualq_kinematics
 
             /**
              * @brief Solves the Inverse Kinematics of Spherical Shoulder, used with redundancy to enhance readability of compute7DOFIK
-             * @param p_tip2BaseWanted target pose
              * @param p_g as described in README equations
              * @param p_g4 as described in README equations
              * @param p_solutions vector of joint values for the current branch, this method will fill it with the two sub-branches
              */
-            void computeSphericalShoulder(const DualQuaternion& p_g, const DualQuaternion& p_g4, std::vector<std::vector<Scalar>>& p_solutions) const noexcept;
+            void computeSphericalShoulderIK(const DualQuaternion& p_g, const DualQuaternion& p_g4, std::vector<std::vector<Scalar>>& p_solutions) const noexcept;
+
+            /**
+             * @brief Solves the Inverse Kinematics of Wrist and Elbow but returns the closest config to the one passed as q4, q5, q6, q7
+             * @param p_tip2BaseWanted target pose for IK
+             * @param p_q7Optimised q7 imposed for IK
+             * @param p_closestConfig vector of joint values q4, q5, q6, ... (further elements of the vector will be ignored) that form a config (q7 imposed for these was close to the SEW wanted)
+             * @return the config (q4,q5q6,q7) ensuring IK and q7 passed and closest to the config passed
+             */
+            std::vector<Scalar> computeClosestWristElbowIK(const Eigen::Isometry3d& p_tip2BaseWanted, const Scalar& p_q7Optimised, const std::vector<Scalar>& p_closestConfig) const noexcept;
+
+            /**
+             * @brief returns the closest joint value to a reference between two possible choices
+             * @param p_qA first possible choice for joint
+             * @param p_qB second possible choice for joint
+             * @param p_qReference reference value for joint
+             * @param p_qClosest param that will be set to the closest joint
+             */
+            static void returnClosestJoint(const Scalar& p_qA, const Scalar& p_qB, const Scalar& p_qReference, Scalar& p_qClosest) noexcept;
+
+            /**
+             * @brief returns the closest joint vector value to a reference vector between two possible choices, ensure all vectors are of the same size
+             * @param p_qA first possible choice for joint vector
+             * @param p_qB second possible choice for joint vector
+             * @param p_qReference reference value for joint vector
+             * @param p_qClosest param that will be set to the closest joint vector
+             */
+            static void returnClosestJoints(const std::vector<Scalar>& p_qA, const std::vector<Scalar>& p_qB, const std::vector<Scalar>& p_qReference, std::vector<Scalar>& p_qClosest) noexcept;
 
             // Shared pointer of ScrewCoordinates object
             std::shared_ptr<ScrewCoordinates> m_screwCoordinatesPtr;

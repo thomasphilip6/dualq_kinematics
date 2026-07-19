@@ -380,7 +380,7 @@ void FrankaKinSolver<Scalar>::compute6DOFIK(const Eigen::Isometry3d& p_tip2BaseW
 }
 
 template<typename Scalar>
-void FrankaKinSolver<Scalar>::computeSphericalShoulder(const DualQuaternion& p_g, const DualQuaternion& p_g4, std::vector<std::vector<Scalar>>& p_solutions) const noexcept
+void FrankaKinSolver<Scalar>::computeSphericalShoulderIK(const DualQuaternion& p_g, const DualQuaternion& p_g4, std::vector<std::vector<Scalar>>& p_solutions) const noexcept
 {
 
     //todo improve this
@@ -485,6 +485,180 @@ void FrankaKinSolver<Scalar>::computeSphericalShoulder(const DualQuaternion& p_g
 }
 
 template<typename Scalar>
+void FrankaKinSolver<Scalar>::returnClosestJoint(const Scalar& p_qA, const Scalar& p_qB, const Scalar& p_qReference, Scalar& p_qClosest) noexcept
+{
+    Scalar l_diffA = std::abs(p_qReference - p_qA);
+    Scalar l_diffB = std::abs(p_qReference - p_qB);
+
+    if(l_diffA > l_diffB)
+    {
+        p_qClosest = p_qB;
+    }
+    else
+    {
+        p_qClosest = p_qA;
+    }
+    return;
+}
+
+template<typename Scalar>
+void FrankaKinSolver<Scalar>::returnClosestJoints(const std::vector<Scalar>& p_qA, const std::vector<Scalar>& p_qB, const std::vector<Scalar>& p_qReference, std::vector<Scalar>& p_qClosest) noexcept
+{
+    Scalar l_diffA;
+    Scalar l_diffB;
+    
+    for (size_t i = 0; i < p_qA.size(); i++)
+    {
+        l_diffA = l_diffA + std::abs(p_qReference.at(i) - p_qA.at(i));
+        l_diffB = l_diffB + std::abs(p_qReference.at(i) - p_qB.at(i));
+    }
+
+    if(l_diffA > l_diffB)
+    {
+        p_qClosest = p_qB;
+    }
+    else
+    {
+        p_qClosest = p_qA;
+    }
+    return;
+}
+
+template<typename Scalar>
+std::vector<Scalar> FrankaKinSolver<Scalar>::computeClosestWristElbowIK(
+    const Eigen::Isometry3d& p_tip2BaseWanted,
+    const Scalar& p_q7Optimised,
+    const std::vector<Scalar>& p_closestConfig
+) const noexcept
+{
+
+    // First compute right-end side l_g = l_eeWanted * l_ee0^-1 * l_g7^-1
+    //todo add error management (dualq inverse, paden kahan problems not returning)
+    DualQuaternion l_g = DualQuaternion(p_tip2BaseWanted) * m_tip2BaseInitPtr->inverse(c_tolerance).value() * ((m_screwCoordinatesDualQ.at(6)* (-p_q7Optimised * 0.5)).dqExp());
+
+    // Inverse Kinematic chain to get rid of spherical joint
+    l_g.invert(c_tolerance);
+    const Quaternion l_pointOnLinesQ5Q6(0.0, m_screwCoordinatesPtr->getPositions().at(5)(0), m_screwCoordinatesPtr->getPositions().at(5)(1), m_screwCoordinatesPtr->getPositions().at(5)(2));
+
+    // ------------------- Solve for q4 ---------------- //
+    const Quaternion l_shoulderQuat(0.0, m_screwCoordinatesPtr->getPositions().at(0)(0), m_screwCoordinatesPtr->getPositions().at(0)(1), m_screwCoordinatesPtr->getPositions().at(0)(2));
+    Quaternion l_shoulderTransformed = l_g.getTransformedVector(l_shoulderQuat);
+
+    Vector3 l_wrist;
+    computeWristPosition(p_tip2BaseWanted, p_q7Optimised, l_wrist);
+    const Quaternion l_wristQuat(0.0, l_wrist(0), l_wrist(1), l_wrist(2));
+    Quaternion l_wristInTipFrame = l_g.getTransformedVector(l_wristQuat);
+
+    const Scalar l_delta = (l_shoulderTransformed - l_wristInTipFrame).norm();
+    Quaternion l_pointOnlineQ4(0.0, m_screwCoordinatesPtr->getPositions().at(3)(0), m_screwCoordinatesPtr->getPositions().at(3)(1), m_screwCoordinatesPtr->getPositions().at(3)(2));
+    const ThirdPadenKahan l_q4ThirdPKProbem(
+        l_pointOnlineQ4,
+        m_screwCoordinatesDualQ.at(3).getRealPart(), 
+        l_shoulderQuat, 
+        l_wristInTipFrame, 
+        l_delta,
+        -m_screwCoordinatesPtr->m_robotModelPtr->getVariableBounds(m_screwCoordinatesPtr->getJointsNames().at(3)).max_position_,
+        -m_screwCoordinatesPtr->m_robotModelPtr->getVariableBounds(m_screwCoordinatesPtr->getJointsNames().at(3)).min_position_
+    );
+
+    SecondPadenKahan l_q5Q6SecondPKProblem;
+    std::vector<Scalar> l_solutionSet;
+    std::vector<Scalar> l_emptyVector; //todo, clean that
+    l_solutionSet.resize(4);// {q4, q5, q6}
+    l_solutionSet.at(3) = p_q7Optimised;
+
+    if(l_q4ThirdPKProbem.getResults().size() == 2)
+    {
+        returnClosestJoint(-l_q4ThirdPKProbem.getResults().at(0),  -l_q4ThirdPKProbem.getResults().at(1), p_closestConfig.at(0), l_solutionSet.at(0));
+    }
+    else if(l_q4ThirdPKProbem.getResults().size() == 1)
+    {
+        l_solutionSet.at(0) =  -l_q4ThirdPKProbem.getResults().at(0);
+    }
+    else
+    {
+        return l_emptyVector;
+    }
+
+
+    //Shoulder Sing : l_shoulderSingularityFree if false means that the subproblems causes l_pointOnFirstScrewOnly to be both on screw 1 & 3, in this case the usual cancelation of screw 1 doesn't work
+    //Elbow Sing : l_elbowSingularityFree if false means that the subproblems causes screw 5 to be aligned with spherical shoulder, then the cancelation of screws to get q5 and q6 doesn't work
+    bool l_elbowSingularityFree;
+
+        
+    const DualQuaternion l_g4 = ((m_screwCoordinatesDualQ.at(3)* (l_solutionSet.at(0) * 0.5)).dqExp());
+
+    // ------------------- Solve for q5, q6 ---------------- //
+
+    l_elbowSingularityFree = l_q5Q6SecondPKProblem.compute(
+        l_pointOnLinesQ5Q6,
+        m_screwCoordinatesDualQ.at(5).getRealPart(),
+        m_screwCoordinatesDualQ.at(4).getRealPart(),
+        l_g4.inverse(c_tolerance).value().getTransformedVector(l_shoulderQuat),
+        l_shoulderTransformed,
+        -m_screwCoordinatesPtr->m_robotModelPtr->getVariableBounds(m_screwCoordinatesPtr->getJointsNames().at(5)).max_position_,
+        -m_screwCoordinatesPtr->m_robotModelPtr->getVariableBounds(m_screwCoordinatesPtr->getJointsNames().at(5)).min_position_,
+        -m_screwCoordinatesPtr->m_robotModelPtr->getVariableBounds(m_screwCoordinatesPtr->getJointsNames().at(4)).max_position_,
+        -m_screwCoordinatesPtr->m_robotModelPtr->getVariableBounds(m_screwCoordinatesPtr->getJointsNames().at(4)).min_position_
+    );
+
+    size_t l_q5Q6SecondPKSolNb = l_q5Q6SecondPKProblem.getAngle1Result().size();
+    FirstPadenKahan l_q6Problem;
+
+    if(!l_elbowSingularityFree)
+    {
+        //q1 or q3 will compensate for this
+        l_solutionSet.at(1) = m_emergencyQ5_rad;
+        const DualQuaternion l_g5Inverted = ((m_screwCoordinatesDualQ.at(3)* (l_solutionSet.at(1) * 0.5)).dqExp());
+
+        l_q6Problem.compute(
+            l_pointOnLinesQ5Q6,
+            m_screwCoordinatesDualQ.at(5).getRealPart(),
+            (l_g5Inverted * (l_g4).inverse(c_tolerance).value()).getTransformedVector(l_shoulderQuat),
+            l_shoulderTransformed,
+            -m_screwCoordinatesPtr->m_robotModelPtr->getVariableBounds(m_screwCoordinatesPtr->getJointsNames().at(5)).max_position_,
+            -m_screwCoordinatesPtr->m_robotModelPtr->getVariableBounds(m_screwCoordinatesPtr->getJointsNames().at(5)).min_position_
+        );
+
+        if(l_q6Problem.getResult().has_value())
+        {
+            // {q4, q5, q6}
+            l_solutionSet.at(2) = -l_q6Problem.getResult().value(); // * (-1) as kinematic chain was inverted
+            return l_solutionSet;
+        }
+        else
+        {
+            return l_emptyVector;
+        }
+
+    }
+
+    if(l_q5Q6SecondPKSolNb == 2)
+    {
+        //Among the two branches, return the one that has the closest joint angle to the closest config, that way, the SEW angle will be close
+        std::vector<Scalar> l_qA = {-l_q5Q6SecondPKProblem.getAngle2Result().at(0), -l_q5Q6SecondPKProblem.getAngle1Result().at(0)};
+        std::vector<Scalar> l_qB = {-l_q5Q6SecondPKProblem.getAngle2Result().at(1), -l_q5Q6SecondPKProblem.getAngle1Result().at(1)};
+        std::vector<Scalar> l_qRef = {p_closestConfig.at(1), p_closestConfig.at(2)};// corresponds to q5, q6
+        std::vector<Scalar> l_closestq5q6;
+        returnClosestJoints(l_qA, l_qB, l_qRef, l_closestq5q6);
+        // {q4, q5, q6}
+        l_solutionSet.at(2) = l_closestq5q6.at(1);
+        l_solutionSet.at(1) = l_closestq5q6.at(0);
+        return l_solutionSet;
+    }
+    else if(l_q5Q6SecondPKSolNb == 1)
+    {
+        l_solutionSet.at(2) = -l_q5Q6SecondPKProblem.getAngle1Result().at(0); // * (-1) as kinematic chain was inverted
+        l_solutionSet.at(1) = -l_q5Q6SecondPKProblem.getAngle2Result().at(0); // * (-1) as kinematic chain was inverted
+        return l_solutionSet;
+    }
+    else
+    {
+        return l_emptyVector;
+    }
+}
+
+template<typename Scalar>
 void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseWanted, const Scalar& p_swivelAngle_rad, std::vector<std::vector<Scalar>>& p_solutions) const noexcept
 {
     //First discretize q7 as q7_new = q7_old + m_discretization * q7_range
@@ -500,6 +674,10 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
     const size_t l_maxIterations = std::round(1 / m_discretization);
 
     p_solutions.clear();
+
+    std::vector<std::vector<Scalar>> l_closeToSEWConfigs; // vector of {q4, q5, q6, q7}
+    std::vector<Scalar> l_closeToSEWConfigsErrors; // vector of SEW errors values that will correspond to above configs
+
     //Compute beginning of IK to find q5 and q6 then see if swivel is respected
     for(size_t l_redundancyIteration=0; l_redundancyIteration < l_maxIterations; l_redundancyIteration++)
     {
@@ -509,6 +687,12 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
         {
             return;
         }
+
+        // if(FirstPadenKahan::compareFloatNum(l_q7, -2.77, 0.01))
+        // {
+        //used to place breakpoint
+        //     std::cout << "Investigation on special config test" << std::endl; 
+        // }
 
         // First compute right-end side l_g = l_eeWanted * l_ee0^-1 * l_g7^-1
         //todo add error management (dualq inverse, paden kahan problems not returning)
@@ -612,21 +796,34 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
 
                 computeSwivelAngle(p_tip2BaseWanted, l_solutionSet.at(4), l_solutionSet.at(5), l_q7, l_computedSwivel);
 
-                
+                //If precision threshold is reached => keep solutions
+                //If near threshold => keeps solutions for later on
                 if(l_computedSwivel.has_value())
                 {
-                    if(FirstPadenKahan::compareFloatNum(l_computedSwivel.value(), p_swivelAngle_rad, m_redundancyTolerance))
+                    Scalar l_swivelPrecision = std::abs(l_computedSwivel.value() - p_swivelAngle_rad);
+                    if( l_swivelPrecision <= m_redundancyTolerance)
                     {
                         //Swivel is within bounds, compute q1, q2, q3 and return
                         l_solutionSet.at(6) = l_q7;
                         std::vector<std::vector<Scalar>> l_solvableBranches;
                         l_solvableBranches.push_back(l_solutionSet);
-                        computeSphericalShoulder(l_g, l_g4, l_solvableBranches);
+                        computeSphericalShoulderIK(l_g, l_g4, l_solvableBranches);
                         for (auto &&l_ikBranch : l_solvableBranches)
                         {
                             p_solutions.push_back(l_ikBranch);
                         }
                         
+                    }
+                    else if(l_swivelPrecision <= (m_redundancyTolerance*10))
+                    {
+                        //enable a finer search where the solution is close
+                        //l_discretization = m_discretization / 10.0; deprecated
+
+                        //In case refine search won't work, "close calls" are saved for the finest search 
+                        const std::vector<Scalar> l_currentConfig = {l_solutionSet.at(3), l_solutionSet.at(4), l_solutionSet.at(5), l_q7};
+                        l_closeToSEWConfigs.push_back(l_currentConfig);
+                        l_closeToSEWConfigsErrors.push_back(l_swivelPrecision);
+
                     }
                 }
             }
@@ -634,6 +831,113 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
 
         //Swivel Solution wasn't satisfying, increment q7
         l_q7 = l_q7 + m_discretization * l_q7Range;
+    }
+
+    //if no solutions were found, finest search begins
+    if(p_solutions.size()==0 && l_closeToSEWConfigs.size() != 0)
+    {
+        //Sort the near threshold solutions so we only keep on solution among a pack of close ones
+        std::vector<std::vector<Scalar>> l_bestToSEWConfigs; // vector of {q4, q5, q6, q7}
+        std::vector<Scalar> l_bestToSEWConfigsErrors; // vector of SEW errors values that will correspond to above configs
+        size_t l_minErrorIndex = 0;
+        for (size_t i = 1; i < l_closeToSEWConfigs.size(); i++)
+        {
+          
+            //two closeConfigs linked to the same minimum
+            if(l_closeToSEWConfigs.at(i).at(3) == l_closeToSEWConfigs.at(i-1).at(3) + m_discretization * l_q7Range)
+            {
+                //find the closest to minimum among them
+                if(l_closeToSEWConfigsErrors.at(i) < l_closeToSEWConfigsErrors.at(l_minErrorIndex))
+                {
+                    l_minErrorIndex = i;
+                }
+            }
+            else
+            {
+                l_bestToSEWConfigs.push_back(l_closeToSEWConfigs.at(l_minErrorIndex));
+                l_bestToSEWConfigsErrors.push_back(l_closeToSEWConfigsErrors.at(l_minErrorIndex));
+                l_minErrorIndex = i;
+            }
+        }
+        l_bestToSEWConfigs.push_back(l_closeToSEWConfigs.at(l_minErrorIndex));
+        l_bestToSEWConfigsErrors.push_back(l_closeToSEWConfigsErrors.at(l_minErrorIndex));
+        
+        //todo test this
+        //debug, test => in those cases what size is l_currentConfig
+        std::cout << "close configs where filled with " << l_closeToSEWConfigs.size() << " elements" << std::endl;
+        std::cout << "best configs where filled with " << l_bestToSEWConfigs.size() << " elements" << std::endl;
+
+        //Interpolation
+        Scalar l_coeff1, l_coeff2, l_coeff3, l_coeff4, l_q7lower, l_q7upper;
+        for(size_t i=0; i < l_bestToSEWConfigs.size(); i++)
+        {
+            //Compute IK with same config two fine steps before and after current q7
+            l_q7 = l_bestToSEWConfigs.at(i).at(3);
+            std::array<std::vector<Scalar>, 4> l_ikCloseBy;
+            std::array<Scalar, 4> l_ikCloseBySEWErrors;
+            const Scalar l_fineDiscretization = 4.0;
+            //todo pass result by param and return boolean uppon result for better suited error management
+            l_ikCloseBy.at(0) = computeClosestWristElbowIK(p_tip2BaseWanted, l_bestToSEWConfigs.at(i).at(3)-2*(m_discretization/l_fineDiscretization)* l_q7Range, l_bestToSEWConfigs.at(i));
+            l_ikCloseBy.at(1) = computeClosestWristElbowIK(p_tip2BaseWanted, l_bestToSEWConfigs.at(i).at(3)-(m_discretization/l_fineDiscretization)* l_q7Range, l_bestToSEWConfigs.at(i));
+            l_ikCloseBy.at(2) = computeClosestWristElbowIK(p_tip2BaseWanted, l_bestToSEWConfigs.at(i).at(3)+(m_discretization/l_fineDiscretization)* l_q7Range, l_bestToSEWConfigs.at(i));
+            l_ikCloseBy.at(3) = computeClosestWristElbowIK(p_tip2BaseWanted, l_bestToSEWConfigs.at(i).at(3)+2*(m_discretization/l_fineDiscretization)* l_q7Range, l_bestToSEWConfigs.at(i));
+
+            if(l_ikCloseBy.at(0).size() != 4 || l_ikCloseBy.at(1).size() != 4 || l_ikCloseBy.at(2).size() != 4 || l_ikCloseBy.at(3).size() != 4)
+            {
+                continue;
+            }
+
+            for (size_t j = 0; j < 4; j++)
+            {
+                computeSwivelAngle(p_tip2BaseWanted, l_ikCloseBy.at(j).at(1), l_ikCloseBy.at(j).at(2), l_ikCloseBy.at(j).at(3), l_computedSwivel);
+                l_ikCloseBySEWErrors.at(j) = std::abs(l_computedSwivel.value() - p_swivelAngle_rad);
+            }
+
+            if(l_ikCloseBySEWErrors.at(0) < m_redundancyTolerance*2.0 && l_ikCloseBySEWErrors.at(0) < m_redundancyTolerance*2.0)
+            {
+                if(l_ikCloseBySEWErrors.at(2) < l_ikCloseBySEWErrors.at(1))
+                {
+                    l_coeff1 = l_ikCloseBySEWErrors.at(1);
+                    l_coeff2 = l_bestToSEWConfigsErrors.at(i);
+                    l_coeff3 = l_ikCloseBySEWErrors.at(2);
+                    l_coeff4 = l_ikCloseBySEWErrors.at(3);
+                    l_q7lower = l_bestToSEWConfigs.at(i).at(3);
+                    l_q7upper = l_ikCloseBy.at(2).at(3);
+                }
+                else
+                {
+                    l_coeff1 = l_ikCloseBySEWErrors.at(0);
+                    l_coeff2 = l_ikCloseBySEWErrors.at(1);
+                    l_coeff3 = l_bestToSEWConfigsErrors.at(i);
+                    l_coeff4 = l_ikCloseBySEWErrors.at(2);
+                    l_q7lower = l_ikCloseBy.at(1).at(3);
+                    l_q7upper = l_bestToSEWConfigs.at(i).at(3);
+                }
+                l_q7 = (l_coeff2 - l_coeff1) * l_q7lower - (l_coeff4 - l_coeff3) * l_q7upper + (l_coeff3 - l_coeff1) * ((m_discretization/l_fineDiscretization)* l_q7Range);
+                l_q7 = l_q7 / (l_coeff2 - l_coeff1 - l_coeff4 + l_coeff3);
+            }
+            std::vector<Scalar> l_configFound = computeClosestWristElbowIK(p_tip2BaseWanted, l_q7, l_bestToSEWConfigs.at(i));
+            if(l_configFound.size()==4)
+            {
+                std::vector<std::vector<Scalar>> l_solvableBranches;
+                l_solvableBranches.resize(2);
+                l_solvableBranches.at(0).resize(7);
+                l_solvableBranches.at(0).at(3) = l_configFound.at(0);
+                l_solvableBranches.at(0).at(4) = l_configFound.at(1); 
+                l_solvableBranches.at(0).at(5) = l_configFound.at(2);
+                l_solvableBranches.at(0).at(6) = l_configFound.at(3); 
+                
+                const DualQuaternion l_g4 = ((m_screwCoordinatesDualQ.at(3)* (l_solvableBranches.at(0).at(3) * 0.5)).dqExp());
+                DualQuaternion l_g = DualQuaternion(p_tip2BaseWanted) * m_tip2BaseInitPtr->inverse(c_tolerance).value() * ((m_screwCoordinatesDualQ.at(6)* (-l_q7 * 0.5)).dqExp());
+                l_g.invert(c_tolerance);
+
+                computeSphericalShoulderIK(l_g, l_g4, l_solvableBranches);
+                for (auto &&l_ikBranch : l_solvableBranches)
+                {
+                    p_solutions.push_back(l_ikBranch);
+                } 
+            }
+        }
     }
 
 }
