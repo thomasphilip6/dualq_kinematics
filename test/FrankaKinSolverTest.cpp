@@ -300,7 +300,7 @@ TEST(dualq_kinematics, FrankaKinSolverTest)
     //l_jointValuesReady_rad = { -2.8792, -1.19837, 1.21447, -0.529867, 2.26389, 2.71011, 1.65679};
     //l_jointValuesReady_rad = { 0.189909, 1.02324, -1.20815, -0.404138, 1.5708, 2.86532, 1.65679};
     //l_jointValuesReady_rad = {2.55169, -1.18741, 1.30594, 0.000285864, -0.993168, 3.33982, -0.0756937};
-    l_jointValuesReady_rad = {-0.724018, -0.844134, -1.21779, -0.708274, -2.80283, 0.96974, 2.35744};
+    l_jointValuesReady_rad = {0.2871199185151605, -0.27869288159664718, 0.045527593349898421, -0.090069551697187222,-1.56, 2.6122548606875351, -2.7737654754635876};
     l_frankaKin.setEmergencyQ5(l_jointValuesReady_rad.at(4));
     l_robotState->setJointGroupPositions(l_jointModelGroup, l_jointValuesReady_rad);
     l_robotState->getGlobalLinkTransform("panda_link8");
@@ -380,7 +380,7 @@ TEST(dualq_kinematics, FrankaKinSolverTest)
         for (auto &&l_solution : l_allIKSolutions)
         {
             l_frankaKin.computeSwivelAngle(l_eeCurrentState, l_solution.at(4), l_solution.at(5), l_solution.at(6), l_swivel);     
-            EXPECT_TRUE(FirstPadenKahan::compareFloatNum(l_swivel.value(), l_moveItSwivel, c_redundancyTolerance)) << "Redundancy Solution did not return satisfying SEW angle";
+            EXPECT_TRUE(FirstPadenKahan::compareFloatNum(l_swivel.value(), l_moveItSwivel, c_redundancyTolerance)) << "Redundancy Solution did not return satisfying SEW angle, difference in rad : " << l_moveItSwivel - l_swivel.value();
 
         }
     }  

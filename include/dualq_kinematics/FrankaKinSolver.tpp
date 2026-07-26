@@ -690,7 +690,7 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
 
         // if(FirstPadenKahan::compareFloatNum(l_q7, -2.77, 0.01))
         // {
-        //used to place breakpoint
+        // //used to place breakpoint
         //     std::cout << "Investigation on special config test" << std::endl; 
         // }
 
@@ -814,7 +814,7 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
                         }
                         
                     }
-                    else if(l_swivelPrecision <= (m_redundancyTolerance*10))
+                    else if(l_swivelPrecision <= (m_redundancyTolerance*25))
                     {
                         //enable a finer search where the solution is close
                         //l_discretization = m_discretization / 10.0; deprecated
@@ -867,76 +867,88 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
         std::cout << "close configs where filled with " << l_closeToSEWConfigs.size() << " elements" << std::endl;
         std::cout << "best configs where filled with " << l_bestToSEWConfigs.size() << " elements" << std::endl;
 
-        //Interpolation
-        Scalar l_coeff1, l_coeff2, l_coeff3, l_coeff4, l_q7lower, l_q7upper;
+        //Interpolation Near best config to find the smallest error
         for(size_t i=0; i < l_bestToSEWConfigs.size(); i++)
         {
-            //Compute IK with same config two fine steps before and after current q7
             l_q7 = l_bestToSEWConfigs.at(i).at(3);
-            std::array<std::vector<Scalar>, 4> l_ikCloseBy;
-            std::array<Scalar, 4> l_ikCloseBySEWErrors;
-            const Scalar l_fineDiscretization = 4.0;
-            //todo pass result by param and return boolean uppon result for better suited error management
-            l_ikCloseBy.at(0) = computeClosestWristElbowIK(p_tip2BaseWanted, l_bestToSEWConfigs.at(i).at(3)-2*(m_discretization/l_fineDiscretization)* l_q7Range, l_bestToSEWConfigs.at(i));
-            l_ikCloseBy.at(1) = computeClosestWristElbowIK(p_tip2BaseWanted, l_bestToSEWConfigs.at(i).at(3)-(m_discretization/l_fineDiscretization)* l_q7Range, l_bestToSEWConfigs.at(i));
-            l_ikCloseBy.at(2) = computeClosestWristElbowIK(p_tip2BaseWanted, l_bestToSEWConfigs.at(i).at(3)+(m_discretization/l_fineDiscretization)* l_q7Range, l_bestToSEWConfigs.at(i));
-            l_ikCloseBy.at(3) = computeClosestWristElbowIK(p_tip2BaseWanted, l_bestToSEWConfigs.at(i).at(3)+2*(m_discretization/l_fineDiscretization)* l_q7Range, l_bestToSEWConfigs.at(i));
-
-            if(l_ikCloseBy.at(0).size() != 4 || l_ikCloseBy.at(1).size() != 4 || l_ikCloseBy.at(2).size() != 4 || l_ikCloseBy.at(3).size() != 4)
+            const Scalar l_fineDiscretization = m_discretization / 10.0;
+            Scalar l_q7Refined = l_q7 - m_discretization* l_q7Range;
+            //re-use of l_closeToSEWConfigs vectors
+            l_closeToSEWConfigs.clear();
+            l_closeToSEWConfigsErrors.clear();
+            l_minErrorIndex = 0;
+            size_t l_vectorCounter = 0;
+            for (size_t j=0; j < 20; j++)
             {
-                continue;
-            }
-
-            for (size_t j = 0; j < 4; j++)
-            {
-                computeSwivelAngle(p_tip2BaseWanted, l_ikCloseBy.at(j).at(1), l_ikCloseBy.at(j).at(2), l_ikCloseBy.at(j).at(3), l_computedSwivel);
-                l_ikCloseBySEWErrors.at(j) = std::abs(l_computedSwivel.value() - p_swivelAngle_rad);
-            }
-
-            if(l_ikCloseBySEWErrors.at(0) < m_redundancyTolerance*2.0 && l_ikCloseBySEWErrors.at(0) < m_redundancyTolerance*2.0)
-            {
-                if(l_ikCloseBySEWErrors.at(2) < l_ikCloseBySEWErrors.at(1))
+                l_q7Refined = l_q7Refined + l_fineDiscretization * l_q7Range;
+                const std::vector<Scalar> l_config = computeClosestWristElbowIK(p_tip2BaseWanted, l_q7Refined, l_bestToSEWConfigs.at(i));
+                if(l_config.size() == 4)
                 {
-                    l_coeff1 = l_ikCloseBySEWErrors.at(1);
-                    l_coeff2 = l_bestToSEWConfigsErrors.at(i);
-                    l_coeff3 = l_ikCloseBySEWErrors.at(2);
-                    l_coeff4 = l_ikCloseBySEWErrors.at(3);
-                    l_q7lower = l_bestToSEWConfigs.at(i).at(3);
-                    l_q7upper = l_ikCloseBy.at(2).at(3);
+                    l_closeToSEWConfigs.push_back(l_config);
+                    computeSwivelAngle(p_tip2BaseWanted, l_config.at(1), l_config.at(2), l_config.at(3), l_computedSwivel);
+                    l_closeToSEWConfigsErrors.push_back(std::abs(l_computedSwivel.value() - p_swivelAngle_rad));
+                    if(l_closeToSEWConfigsErrors.at(l_vectorCounter) < l_closeToSEWConfigsErrors.at(l_minErrorIndex))
+                    {
+                        l_minErrorIndex = l_vectorCounter;
+                    }
+                    l_vectorCounter +=1;
                 }
-                else
-                {
-                    l_coeff1 = l_ikCloseBySEWErrors.at(0);
-                    l_coeff2 = l_ikCloseBySEWErrors.at(1);
-                    l_coeff3 = l_bestToSEWConfigsErrors.at(i);
-                    l_coeff4 = l_ikCloseBySEWErrors.at(2);
-                    l_q7lower = l_ikCloseBy.at(1).at(3);
-                    l_q7upper = l_bestToSEWConfigs.at(i).at(3);
-                }
-                l_q7 = (l_coeff2 - l_coeff1) * l_q7lower - (l_coeff4 - l_coeff3) * l_q7upper + (l_coeff3 - l_coeff1) * ((m_discretization/l_fineDiscretization)* l_q7Range);
-                l_q7 = l_q7 / (l_coeff2 - l_coeff1 - l_coeff4 + l_coeff3);
             }
-            std::vector<Scalar> l_configFound = computeClosestWristElbowIK(p_tip2BaseWanted, l_q7, l_bestToSEWConfigs.at(i));
-            if(l_configFound.size()==4)
-            {
-                std::vector<std::vector<Scalar>> l_solvableBranches;
-                l_solvableBranches.resize(2);
-                l_solvableBranches.at(0).resize(7);
-                l_solvableBranches.at(0).at(3) = l_configFound.at(0);
-                l_solvableBranches.at(0).at(4) = l_configFound.at(1); 
-                l_solvableBranches.at(0).at(5) = l_configFound.at(2);
-                l_solvableBranches.at(0).at(6) = l_configFound.at(3); 
-                
-                const DualQuaternion l_g4 = ((m_screwCoordinatesDualQ.at(3)* (l_solvableBranches.at(0).at(3) * 0.5)).dqExp());
-                DualQuaternion l_g = DualQuaternion(p_tip2BaseWanted) * m_tip2BaseInitPtr->inverse(c_tolerance).value() * ((m_screwCoordinatesDualQ.at(6)* (-l_q7 * 0.5)).dqExp());
-                l_g.invert(c_tolerance);
 
-                computeSphericalShoulderIK(l_g, l_g4, l_solvableBranches);
-                for (auto &&l_ikBranch : l_solvableBranches)
+            for (size_t j=0; j < l_closeToSEWConfigs.size(); j++)
+            {
+                if(l_closeToSEWConfigsErrors.at(j) < m_redundancyTolerance)
                 {
-                    p_solutions.push_back(l_ikBranch);
-                } 
-            }
+                    std::vector<std::vector<Scalar>> l_solvableBranches;
+                    l_solvableBranches.resize(2);
+                    l_solvableBranches.at(0).resize(7);
+                    l_solvableBranches.at(0).at(3) = l_closeToSEWConfigs.at(j).at(0);
+                    l_solvableBranches.at(0).at(4) = l_closeToSEWConfigs.at(j).at(1); 
+                    l_solvableBranches.at(0).at(5) = l_closeToSEWConfigs.at(j).at(2);
+                    l_solvableBranches.at(0).at(6) = l_closeToSEWConfigs.at(j).at(3); 
+                    
+                    const DualQuaternion l_g4 = ((m_screwCoordinatesDualQ.at(3)* (l_solvableBranches.at(0).at(3) * 0.5)).dqExp());
+                    DualQuaternion l_g = DualQuaternion(p_tip2BaseWanted) * m_tip2BaseInitPtr->inverse(c_tolerance).value() * ((m_screwCoordinatesDualQ.at(6)* (-l_solvableBranches.at(0).at(6) * 0.5)).dqExp());
+                    l_g.invert(c_tolerance);
+
+                    computeSphericalShoulderIK(l_g, l_g4, l_solvableBranches);
+                    for (auto &&l_ikBranch : l_solvableBranches)
+                    {
+                        p_solutions.push_back(l_ikBranch);
+                    } 
+
+                    // 8 solutions is enough
+                    if(p_solutions.size() >= 8)
+                    {
+                        return;
+                    }
+                }
+            }  
+            
+
+        }
+
+        //todo : implement if needed
+        //No solutions within tolerance found => return closest one
+        if(p_solutions.size() ==0)
+        {
+            std::vector<std::vector<Scalar>> l_solvableBranches;
+            l_solvableBranches.resize(2);
+            l_solvableBranches.at(0).resize(7);
+            l_solvableBranches.at(0).at(3) = l_closeToSEWConfigs.at(l_minErrorIndex).at(0);
+            l_solvableBranches.at(0).at(4) = l_closeToSEWConfigs.at(l_minErrorIndex).at(1); 
+            l_solvableBranches.at(0).at(5) = l_closeToSEWConfigs.at(l_minErrorIndex).at(2);
+            l_solvableBranches.at(0).at(6) = l_closeToSEWConfigs.at(l_minErrorIndex).at(3); 
+            
+            const DualQuaternion l_g4 = ((m_screwCoordinatesDualQ.at(3)* (l_solvableBranches.at(0).at(3) * 0.5)).dqExp());
+            DualQuaternion l_g = DualQuaternion(p_tip2BaseWanted) * m_tip2BaseInitPtr->inverse(c_tolerance).value() * ((m_screwCoordinatesDualQ.at(6)* (-l_solvableBranches.at(0).at(6) * 0.5)).dqExp());
+            l_g.invert(c_tolerance);
+
+            computeSphericalShoulderIK(l_g, l_g4, l_solvableBranches);
+            for (auto &&l_ikBranch : l_solvableBranches)
+            {
+                p_solutions.push_back(l_ikBranch);
+            } 
         }
     }
 
