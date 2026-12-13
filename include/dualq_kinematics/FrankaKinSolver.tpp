@@ -674,6 +674,7 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
     const size_t l_maxIterations = std::round(1 / m_discretization);
 
     p_solutions.clear();
+    std::vector<std::vector<Scalar>> l_solvableBranches; // vector of solutions branch that may or may not be finally added to p_solutions
 
     std::vector<std::vector<Scalar>> l_closeToSEWConfigs; // vector of {q4, q5, q6, q7}
     std::vector<Scalar> l_closeToSEWConfigsErrors; // vector of SEW errors values that will correspond to above configs
@@ -805,7 +806,7 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
                     {
                         //Swivel is within bounds, compute q1, q2, q3 and return
                         l_solutionSet.at(6) = l_q7;
-                        std::vector<std::vector<Scalar>> l_solvableBranches;
+                        l_solvableBranches.clear();
                         l_solvableBranches.push_back(l_solutionSet);
                         computeSphericalShoulderIK(l_g, l_g4, l_solvableBranches);
                         for (auto &&l_ikBranch : l_solvableBranches)
@@ -816,9 +817,6 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
                     }
                     else if(l_swivelPrecision <= (m_redundancyTolerance*25))
                     {
-                        //enable a finer search where the solution is close
-                        //l_discretization = m_discretization / 10.0; deprecated
-
                         //In case refine search won't work, "close calls" are saved for the finest search 
                         const std::vector<Scalar> l_currentConfig = {l_solutionSet.at(3), l_solutionSet.at(4), l_solutionSet.at(5), l_q7};
                         l_closeToSEWConfigs.push_back(l_currentConfig);
@@ -864,8 +862,13 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
         
         //todo test this
         //debug, test => in those cases what size is l_currentConfig
-        std::cout << "close configs where filled with " << l_closeToSEWConfigs.size() << " elements" << std::endl;
-        std::cout << "best configs where filled with " << l_bestToSEWConfigs.size() << " elements" << std::endl;
+        std::cout << "close configs were filled with " << l_closeToSEWConfigs.size() << " elements" << std::endl;
+        std::cout << "best configs were filled with " << l_bestToSEWConfigs.size() << " elements" << std::endl;
+
+        //For fallback strategy, see later or ctr+f fallback
+        bool l_fallbackSolutionFound = false;
+        std::vector<std::vector<Scalar>> l_fallbackSolutions;
+        Scalar l_fallbackSEWError = 1.0;
 
         //Interpolation Near best config to find the smallest error
         for(size_t i=0; i < l_bestToSEWConfigs.size(); i++)
@@ -899,7 +902,7 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
             {
                 if(l_closeToSEWConfigsErrors.at(j) < m_redundancyTolerance)
                 {
-                    std::vector<std::vector<Scalar>> l_solvableBranches;
+                    l_solvableBranches.clear();
                     l_solvableBranches.resize(2);
                     l_solvableBranches.at(0).resize(7);
                     l_solvableBranches.at(0).at(3) = l_closeToSEWConfigs.at(j).at(0);
@@ -923,32 +926,49 @@ void FrankaKinSolver<Scalar>::compute7DOFIK(const Eigen::Isometry3d& p_tip2BaseW
                         return;
                     }
                 }
+                else if(l_closeToSEWConfigsErrors.at(j) > m_redundancyTolerance)
+                {
+                    if(l_fallbackSolutionFound==false || l_fallbackSEWError > l_closeToSEWConfigsErrors.at(j))
+                    {
+                        /*Sometimes, when solution wanted is very close to joint limits, the algorithm will fail to return smth with the best solution, 
+                        so fallback solution is created by testing every close solutions
+                        */ 
+                        l_solvableBranches.clear();
+                        l_solvableBranches.resize(2);
+                        l_solvableBranches.at(0).resize(7);
+                        l_solvableBranches.at(0).at(3) = l_closeToSEWConfigs.at(j).at(0);
+                        l_solvableBranches.at(0).at(4) = l_closeToSEWConfigs.at(j).at(1); 
+                        l_solvableBranches.at(0).at(5) = l_closeToSEWConfigs.at(j).at(2);
+                        l_solvableBranches.at(0).at(6) = l_closeToSEWConfigs.at(j).at(3); 
+                        
+                        const DualQuaternion l_g4 = ((m_screwCoordinatesDualQ.at(3)* (l_solvableBranches.at(0).at(3) * 0.5)).dqExp());
+                        DualQuaternion l_g = DualQuaternion(p_tip2BaseWanted) * m_tip2BaseInitPtr->inverse(c_tolerance).value() * ((m_screwCoordinatesDualQ.at(6)* (-l_solvableBranches.at(0).at(6) * 0.5)).dqExp());
+                        l_g.invert(c_tolerance);
+
+                        computeSphericalShoulderIK(l_g, l_g4, l_solvableBranches);   
+                        if(l_solvableBranches.size() !=0)
+                        {
+                            l_fallbackSolutions.clear(); //if a better solution is found, we clear the content of previously found values
+                            l_fallbackSolutionFound = true;
+                            l_fallbackSEWError = l_closeToSEWConfigsErrors.at(j);
+                            for (auto &&l_ikBranch : l_solvableBranches)
+                            {
+                                l_fallbackSolutions.push_back(l_ikBranch);
+                            } 
+                        }
+                        
+                    }
+                }
             }  
             
 
         }
 
-        //todo : implement if needed
-        //No solutions within tolerance found => return closest one
+        //No solutions within tolerance found => return fallback branches
         if(p_solutions.size() ==0)
         {
-            std::vector<std::vector<Scalar>> l_solvableBranches;
-            l_solvableBranches.resize(2);
-            l_solvableBranches.at(0).resize(7);
-            l_solvableBranches.at(0).at(3) = l_closeToSEWConfigs.at(l_minErrorIndex).at(0);
-            l_solvableBranches.at(0).at(4) = l_closeToSEWConfigs.at(l_minErrorIndex).at(1); 
-            l_solvableBranches.at(0).at(5) = l_closeToSEWConfigs.at(l_minErrorIndex).at(2);
-            l_solvableBranches.at(0).at(6) = l_closeToSEWConfigs.at(l_minErrorIndex).at(3); 
-            
-            const DualQuaternion l_g4 = ((m_screwCoordinatesDualQ.at(3)* (l_solvableBranches.at(0).at(3) * 0.5)).dqExp());
-            DualQuaternion l_g = DualQuaternion(p_tip2BaseWanted) * m_tip2BaseInitPtr->inverse(c_tolerance).value() * ((m_screwCoordinatesDualQ.at(6)* (-l_solvableBranches.at(0).at(6) * 0.5)).dqExp());
-            l_g.invert(c_tolerance);
-
-            computeSphericalShoulderIK(l_g, l_g4, l_solvableBranches);
-            for (auto &&l_ikBranch : l_solvableBranches)
-            {
-                p_solutions.push_back(l_ikBranch);
-            } 
+            p_solutions = l_fallbackSolutions;
+            std::cout << "creating fallback solution with q7 value : " << p_solutions.at(0).at(6) << std::endl;
         }
     }
 
